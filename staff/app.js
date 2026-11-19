@@ -288,6 +288,29 @@ function applyBootstrap(r) {
      second pair of eyes on the bank before anything reaches a pupil — so a
      class teacher is not shown those tabs at all, rather than shown them and
      then refused. */
+  /* The usage page is for the school leadership, by role — the server sends the
+     verdict rather than the portal working it out, so the list lives in one
+     place. A Section Head would see colleagues outside their section, which is
+     a different conversation from the one that page is for, so it is not shown
+     rather than shown and then refused. */
+  $('usageCard').classList.toggle('hidden', !r.staff.canSeeUsage);
+  if (r.staff.canSeeUsage && !$('usageTo').value) {
+    $('usageTo').value = todayPlus(0);
+    $('usageFrom').value = todayPlus(-90);
+  }
+
+  /* The Bursar is on that list and has no class access at all, by design. With
+     no classes there is nothing to set homework for and nothing to report on,
+     so the class-scoped parts are hidden rather than left as empty dropdowns
+     that look broken. This catches a misconfigured teacher too, who equally
+     cannot do anything with an empty class list. */
+  const noClasses = !r.staff.classes.length;
+  $('tab-assignments').classList.toggle('hidden', noClasses || state.tab !== 'assignments');
+  document.querySelector('.tabs button[data-tab="assignments"]').classList.toggle('hidden', noClasses);
+  $('classReportCard').classList.toggle('hidden', noClasses);
+  $('practiceReportCard').classList.toggle('hidden', noClasses);
+  $('noClassesNote').classList.toggle('hidden', !noClasses);
+  if (noClasses && state.tab === 'assignments') showTab('reports');
   $('studentsTabBtn').classList.toggle('hidden', !r.staff.canManageUsers);
   $('bankTabBtn').classList.toggle('hidden', !r.staff.canManageUsers);
   if (!r.staff.canManageUsers && (state.tab === 'bank' || state.tab === 'students')) showTab('assignments');
@@ -779,6 +802,127 @@ function notifyNote(r) {
   return out + '.';
 }
 
+/* ---------- how the portal is being used ----------
+   Whole-school only, and deliberately not a scorecard. Three rules hold the
+   shape: nothing is sorted by a number, because a page ordered by a figure is
+   read as a ranking of the people on it whatever the heading says; the things
+   worth a conversation are written out in words above the table, because that
+   is what someone will act on; and the figures that lead are follow-through and
+   hand-in rate, with how much was set present only as context in the row. */
+
+function usageLooseHtml(list) {
+  if (!list.length) {
+    return '<p class="msg ok">Nothing is sitting unfinished, and every class has had something set.</p>';
+  }
+  /* Grouped so the same kind of loose end reads as one item of business rather
+     than a scattered list, and ordered by what someone can act on today. */
+  const ORDER = [
+    ['unmarked', 'Work handed in and not yet marked'],
+    ['nothing', 'Set, past due, nothing handed in'],
+    ['draft', 'Drafts left unpublished'],
+    ['quiet', 'Classes with nothing set']
+  ];
+  let html = '<h3>Worth a conversation</h3>';
+  ORDER.forEach(function (pair) {
+    const items = list.filter(function (x) { return x.kind === pair[0]; });
+    if (!items.length) return;
+    html += '<p class="muted" style="margin-bottom:4px"><b>' + esc(pair[1]) +
+      '</b> (' + items.length + ')</p><ul class="issues">' +
+      items.map(function (x) { return '<li>' + esc(x.text) + '</li>'; }).join('') + '</ul>';
+  });
+  return html;
+}
+
+/* Follow-through is the one figure on the page that carries a judgement, so it
+   is the one that gets a colour. A dash where there was nothing to follow up on
+   is not a bad score. */
+function usagePct(v) {
+  return v === null || v === undefined
+    ? '<span class="pct none">–</span>'
+    : '<span class="pct ' + pctClass(v) + '">' + v + '%</span>';
+}
+
+function usageHtml(r) {
+  const s = r.summary;
+  let html = '<div class="stats">' +
+    '<div class="stat"><b>' + (s.followThroughPct === null ? '–' : s.followThroughPct + '%') +
+      '</b><span>Read and awarded</span></div>' +
+    '<div class="stat"><b>' + (s.handedInPct === null ? '–' : s.handedInPct + '%') +
+      '</b><span>Handed in</span></div>' +
+    '<div class="stat"><b>' + s.shortNotice + '</b><span>Under a day\'s notice</span></div>' +
+    '<div class="stat"><b>' + s.drafts + '</b><span>Drafts unpublished</span></div>' +
+    '<div class="stat"><b>' + s.set + '</b><span>Pieces set</span></div>' +
+    '</div>';
+
+  html += usageLooseHtml(r.looseEnds);
+
+  if (!r.rows.length) {
+    html += '<p class="msg">No homework was set anywhere in the school between ' +
+      esc(r.from) + ' and ' + esc(r.to) + '.</p>';
+    return html;
+  }
+
+  html += '<h3>By class</h3>' +
+    '<p class="muted"><b>Read and awarded</b> is the share of the work handed in that the ' +
+    'teacher went back to and gave the extra Spark Points for &mdash; the one judgement the ' +
+    'portal cannot make itself, and so the clearest sign that someone read what came in. ' +
+    '<b>Notice</b> is the usual gap between a piece being ' +
+    (r.noticeBasis === 'published' ? 'published' : 'created') + ' and its due date.' +
+    (r.noticeBasis === 'published' ? ''
+      : ' Add a <b>Published At</b> column to HW ASSIGNMENTS and this becomes the gap from ' +
+        'publishing instead, which is the one pupils actually get.') + '</p>' +
+    '<div class="tableWrap"><table><thead><tr>' +
+    '<th>Class</th><th>Subject</th><th>Teacher</th>' +
+    '<th>Read and awarded</th><th>Handed in</th><th>Notice</th>' +
+    '<th>Marks owed</th><th>Topics</th><th>Set</th><th>Last set</th>' +
+    '</tr></thead><tbody>' +
+    r.rows.map(function (x) {
+      const notice = x.noticeDays === null ? '<span class="pct none">–</span>'
+        : (x.shortNotice
+            ? '<span class="pct weak">' + x.noticeDays + 'd</span>'
+            : x.noticeDays + 'd');
+      const owed = x.theoryHandedIn - x.theoryMarked;
+      return '<tr><td>' + esc(x.className) + '</td><td>' + esc(x.subject) + '</td>' +
+        '<td>' + esc(x.teacher) + '</td>' +
+        '<td>' + usagePct(x.followThroughPct) +
+          (x.awardable ? '<br><span class="muted">' + x.awarded + ' of ' + x.awardable + '</span>' : '') + '</td>' +
+        '<td>' + usagePct(x.handedInPct) +
+          (x.expected ? '<br><span class="muted">' + x.handedIn + ' of ' + x.expected + '</span>' : '') + '</td>' +
+        '<td>' + notice +
+          (x.shortNotice ? '<br><span class="muted">' + x.shortNotice + ' under a day</span>' : '') + '</td>' +
+        '<td>' + (owed > 0 ? '<span class="pct weak">' + owed + '</span>' : '<span class="muted">–</span>') + '</td>' +
+        '<td>' + x.topics + '</td>' +
+        '<td>' + x.set + (x.drafts ? '<br><span class="muted">' + x.drafts + ' draft</span>' : '') + '</td>' +
+        '<td>' + esc(prettyDate(x.lastSet)) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+
+  /* Said on the page, not only in the handover note: someone reading a low
+     figure here deserves to know what it cannot see. */
+  html += '<p class="muted"><b>What this cannot see.</b> It reads what is already ' +
+    'recorded, so it shows what a teacher produced, never what they looked at. ' +
+    'Previewing questions before setting them and reading a class report leave no ' +
+    'trace. A quiet row is a reason to ask, not a finding.</p>';
+  return html;
+}
+
+function loadUsageReport() {
+  const from = $('usageFrom').value, to = $('usageTo').value;
+  msg('usageMsg', '', 'Working through the school...');
+  $('usageBody').innerHTML = '';
+  $('usageLoadBtn').disabled = true;
+  call('usageReport', { from: from, to: to }).then(function (r) {
+    $('usageLoadBtn').disabled = false;
+    if (!r || !r.success) { msg('usageMsg', 'error', (r && r.error) || 'Could not load it.'); return; }
+    msg('usageMsg', '', '');
+    $('usageFrom').value = r.from;
+    $('usageTo').value = r.to;
+    $('usageBody').innerHTML = usageHtml(r);
+  }).catch(function () {
+    $('usageLoadBtn').disabled = false;
+    msg('usageMsg', 'error', 'Could not reach the server.');
+  });
+}
+
 /* ---------- question bank ---------- */
 
 function renderBankExplain() {
@@ -975,6 +1119,7 @@ function wire() {
     if (btn) saveTheoryScore(btn, box.getAttribute('data-theory'), box.getAttribute('data-paper'));
   });
   $('pracLoadBtn').addEventListener('click', loadPracticeReport);
+  $('usageLoadBtn').addEventListener('click', loadUsageReport);
 
   $('bankOnlyPending').addEventListener('change', renderBankPicker);
   $('bankYear').addEventListener('change', renderBankPicker);

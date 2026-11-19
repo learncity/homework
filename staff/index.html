@@ -136,7 +136,9 @@
 
     <!-- REPORTS -->
     <div id="tab-reports" class="hidden">
-      <div class="card">
+      <p class="msg hidden" id="noClassesNote">This account has no classes assigned, so the
+        class reports and setting homework are not shown. The whole-school view is below.</p>
+      <div class="card" id="classReportCard">
         <h2>How a homework went</h2>
         <div class="row">
           <div><label for="repAssignment">Homework</label><select id="repAssignment"></select></div>
@@ -146,7 +148,7 @@
         <div id="repBody"></div>
       </div>
 
-      <div class="card">
+      <div class="card" id="practiceReportCard">
         <h2>Revision on their own</h2>
         <p class="muted">Practice and mock tests pupils did themselves. Read-only — none of it is marked by you or earns Spark Points.</p>
         <div class="row">
@@ -155,6 +157,21 @@
         <div class="actions"><button class="primary" id="pracLoadBtn" type="button">Show activity</button></div>
         <p class="msg" id="pracMsg"></p>
         <div id="pracBody"></div>
+      </div>
+
+      <!-- Whole-school only. Not a league table: see the note in Homework.gs. -->
+      <div class="card hidden" id="usageCard">
+        <h2>How the portal is being used</h2>
+        <p class="muted">Across the whole school, for the period below. It is here to
+          start conversations, not to rank anyone &mdash; rows are listed by class, and
+          the figures that lead are the ones that say whether the homework did its job.</p>
+        <div class="row">
+          <div><label for="usageFrom">From</label><input id="usageFrom" type="date"></div>
+          <div><label for="usageTo">To</label><input id="usageTo" type="date"></div>
+        </div>
+        <div class="actions"><button class="primary" id="usageLoadBtn" type="button">Show usage</button></div>
+        <p class="msg" id="usageMsg"></p>
+        <div id="usageBody"></div>
       </div>
     </div>
 
@@ -217,7 +234,7 @@
   </section>
 </div>
 
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 <script src="../help.js?v=1" data-app="homeworkstaff"></script>
 </body>
 </html>
