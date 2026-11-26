@@ -31,7 +31,8 @@ const STORE_CODE = 'LC_HOMEWORK_CODE';
 const $ = function (id) { return document.getElementById(id); };
 
 let state = { email: '', code: '', staff: null, topics: [], assignments: [], tab: 'assignments',
-  category: '', subject: '', subjects: [], examBoards: [], examSubjects: [], report: null };
+  category: '', subject: '', subjects: [], examBoards: [], examSubjects: [], report: null,
+  cbt: { enabled: false, papers: [], paper: null, report: null, current: '' } };
 
 /* One subject at a time, everywhere topics are listed. A bank with one subject
    behaves exactly as before, because the filter then matches everything. */
@@ -312,6 +313,11 @@ function applyBootstrap(r) {
   $('noClassesNote').classList.toggle('hidden', !noClasses);
   if (noClasses && state.tab === 'assignments') showTab('reports');
   $('studentsTabBtn').classList.toggle('hidden', !r.staff.canManageUsers);
+  /* Shown only to someone with an exam to check, schedule or invigilate; the
+     server works that out, so the rule lives in one place. */
+  state.cbt.enabled = !!(r.cbt && r.cbt.enabled);
+  $('cbtTabBtn').classList.toggle('hidden', !state.cbt.enabled);
+  if (!state.cbt.enabled && state.tab === 'cbt') showTab('assignments');
   $('bankTabBtn').classList.toggle('hidden', !r.staff.canManageUsers);
   if (!r.staff.canManageUsers && (state.tab === 'bank' || state.tab === 'students')) showTab('assignments');
 
@@ -1046,17 +1052,289 @@ function issueCodes(reset) {
     }).catch(function () { btn.disabled = false; msg('codeMsg', 'error', 'Could not reach the server.'); });
 }
 
+/* ---------- CBT exams ----------
+   School exam papers sat on screen. This tab is the paper list, then one of
+   three panels: checking the answers (subject teacher), scheduling (Head of
+   School, Head Teacher, Head of IT) and results. The questions are only ever
+   sent to someone who may check them. */
+
+const CBT_STATUS = {
+  draft: ['Draft', 'Draft'], scheduled: ['Scheduled', ''], open: ['Open now', 'Published'], closed: ['Closed', 'Closed']
+};
+
+/* Exam text carries a little markup from the Word papers. Escaped first. */
+function fmtCbt(v) {
+  let s = fmtText(v);
+  s = s.replace(/\[u\]([\s\S]*?)\[\/u\]/g, '<u>$1</u>');
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\[f\]([^\[\]|]*(?:\[(?!\/?f\])[^\]]*\][^\[\]|]*)*)\|([\s\S]*?)\[\/f\]/g,
+      '<span class="fr"><span class="n">$1</span><span class="d">$2</span></span>');
+  }
+  return s.replace(/\[sup\]([\s\S]*?)\[\/sup\]/g, '<sup>$1</sup>').replace(/\[sub\]([\s\S]*?)\[\/sub\]/g, '<sub>$1</sub>');
+}
+function cbtFigImg(src) {
+  return /^data:image\/(png|jpeg|gif|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(src || '')
+    ? '<img class="fig" src="' + src + '" alt="Diagram for this question">' : '';
+}
+
+/* The pickers give and take Lagos wall-clock time. */
+function cbtLocalInput(ms) {
+  return ms ? new Date(ms + 3600000).toISOString().slice(0, 16) : '';
+}
+
+function mmssAway(sec) {
+  sec = Number(sec) || 0;
+  const m = Math.floor(sec / 60), r = sec % 60;
+  return m + ':' + (r < 10 ? '0' : '') + r;
+}
+
+function cbtPanels(show) {
+  ['cbtReviewCard', 'cbtScheduleCard', 'cbtResultsCard'].forEach(function (id) {
+    $(id).classList.toggle('hidden', id !== show);
+  });
+  if (show) $(show).scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function loadCbtPapers(after) {
+  msg('cbtMsg', '', 'Loading...');
+  return call('cbtPapers').then(function (r) {
+    if (!r || !r.success) { msg('cbtMsg', 'error', (r && r.error) || 'Could not load the exam papers.'); return; }
+    state.cbt.papers = r.papers;
+    state.cbt.isLead = r.isLead;
+    msg('cbtMsg', after ? 'ok' : '', after || (r.papers.length ? '' : 'No exam papers for you yet.'));
+    renderCbtPapers();
+  }).catch(function () { msg('cbtMsg', 'error', 'Could not reach the server.'); });
+}
+
+function cbtPaperById(id) {
+  return state.cbt.papers.find(function (p) { return p.paperId === id; }) || null;
+}
+
+function renderCbtPapers() {
+  $('cbtRows').innerHTML = state.cbt.papers.map(function (p) {
+    const st = CBT_STATUS[p.status] || CBT_STATUS.draft;
+    const k = p.keys;
+    const checked = k.confirmed + '/' + k.total +
+      (k.confirmed === k.total ? ' <span class="chip Published">all checked</span>' : '') +
+      (k.stillOpen ? '<br><span class="pct weak">' + k.stillOpen + ' still open</span>' : '') +
+      (k.withNotes ? '<br><span class="muted">' + k.withNotes + ' with a note</span>' : '');
+    const when = p.status === 'draft' ? '<span class="muted">not scheduled</span>'
+      : esc(p.opensLabel) + '<br><span class="muted">to ' + esc(p.closesLabel) + ', ' + p.minutes + ' min</span>';
+    const code = p.startCode ? '<span class="startCode">' + esc(p.startCode) + '</span>'
+      : (p.status === 'scheduled' ? '<span class="muted">shown an hour before</span>' : '<span class="muted">–</span>');
+    const sat = p.started ? '<br><span class="muted">' + p.handedIn + ' handed in, ' + (p.started - p.handedIn) + ' sitting</span>' : '';
+    return '<tr><td><b>' + esc(p.subject) + '</b><br><span class="muted">' + esc(p.paperId) + ' · ' + p.questions + ' questions</span></td>' +
+      '<td>' + esc(p.year) + '</td><td>' + checked + '</td>' +
+      '<td><span class="chip ' + st[1] + '">' + st[0] + '</span>' + sat + '</td>' +
+      '<td>' + when + '</td><td>' + code + '</td><td class="cbtActs">' +
+      (p.canView ? '<button class="small" data-cbt-act="review" data-id="' + esc(p.paperId) + '">Check answers</button>' : '') +
+      (p.canSchedule ? '<button class="small" data-cbt-act="schedule" data-id="' + esc(p.paperId) + '">Schedule</button>' : '') +
+      '<button class="small" data-cbt-act="results" data-id="' + esc(p.paperId) + '">Results</button></td></tr>';
+  }).join('') || '<tr><td colspan="7" class="muted">No exam papers for you yet.</td></tr>';
+}
+
+/* ---- checking the answers ---- */
+
+function openCbtReview(id) {
+  state.cbt.current = id;
+  msg('cbtReviewMsg', '', 'Loading the paper...');
+  $('cbtReviewBody').innerHTML = '';
+  cbtPanels('cbtReviewCard');
+  call('cbtPaper', { paperId: id }).then(function (r) {
+    if (!r || !r.success) { msg('cbtReviewMsg', 'error', (r && r.error) || 'Could not load the paper.'); return; }
+    state.cbt.paper = r;
+    $('cbtReviewTitle').textContent = 'Check the answers: ' + r.year + ' ' + r.subject;
+    $('cbtFilter').value = r.keys.confirmed < r.keys.total ? 'todo' : 'all';
+    msg('cbtReviewMsg', '', '');
+    renderCbtReview();
+  }).catch(function () { msg('cbtReviewMsg', 'error', 'Could not reach the server.'); });
+}
+
+function cbtQuestionHtml(q) {
+  const done = !!q.confirmed;
+  const opts = Object.keys(q.options).map(function (L) {
+    const right = done && q.key === L;
+    const proposed = !done && q.key === L;
+    return '<button type="button" class="pqOpt cbtOpt' + (right ? ' right' : '') + '" data-no="' + q.no + '" data-key="' + L + '">' +
+      '<span class="ltr">' + L + '</span><span>' + fmtCbt(q.options[L]) + '</span>' +
+      (right ? '<span class="tick">Correct</span>' : proposed ? '<span class="tick prop">Proposed</span>' : '') + '</button>';
+  }).join('');
+  return '<div class="pq" id="cbtq-' + q.no + '"><div class="pqHead"><b>' + q.no + '.</b> ' +
+    (q.section ? '<span class="chip">' + esc(q.section) + '</span> ' : '') +
+    (done ? '<span class="chip Published">Checked</span> <span class="muted">' + esc(q.confirmed) + '</span>'
+      : '<span class="chip Draft">Not checked</span> <span class="muted">' + esc(q.keySource || '') + '</span>') + '</div>' +
+    (q.keyNote ? '<div class="bankNote">' + esc(q.keyNote) + '</div>' : '') +
+    (q.instruction ? '<div class="pqKey">' + fmtCbt(q.instruction) + '</div>' : '') +
+    '<div class="pqPrompt">' + fmtCbt(q.prompt) + cbtFigImg(q.figure) + '</div>' + opts + '</div>';
+}
+
+function renderCbtReview() {
+  const r = state.cbt.paper;
+  if (!r) return;
+  const f = $('cbtFilter').value;
+  const list = r.questions.filter(function (q) {
+    return f === 'all' || (f === 'todo' && !q.confirmed) || (f === 'notes' && q.keyNote);
+  });
+  $('cbtReviewCount').textContent = r.keys.confirmed + ' of ' + r.keys.total + ' checked';
+  $('cbtReviewBody').innerHTML = list.map(cbtQuestionHtml).join('') ||
+    '<p class="msg ok">' + (f === 'todo' ? 'Every answer on this paper has been checked.' : 'Nothing to show.') + '</p>';
+}
+
+function setCbtKey(btn) {
+  const no = Number(btn.getAttribute('data-no')), key = btn.getAttribute('data-key');
+  const box = document.getElementById('cbtq-' + no);
+  box.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+  call('cbtSetKey', { paperId: state.cbt.current, no: no, key: key }).then(function (r) {
+    if (!r || !r.success) {
+      box.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+      msg('cbtReviewMsg', 'error', (r && r.error) || 'Could not save that answer.');
+      return;
+    }
+    const q = state.cbt.paper.questions.find(function (x) { return x.no === no; });
+    q.key = r.key;
+    q.confirmed = r.confirmed;
+    state.cbt.paper.keys = r.keys;
+    /* Redrawn in place rather than filtered away, so the teacher sees what they
+       just did before moving on. */
+    box.outerHTML = cbtQuestionHtml(q);
+    $('cbtReviewCount').textContent = r.keys.confirmed + ' of ' + r.keys.total + ' checked';
+    msg('cbtReviewMsg', 'ok', 'Question ' + no + ': ' + r.key + ' is the answer.' +
+      (r.keys.confirmed === r.keys.total ? ' Every answer on this paper is now checked.' : ''));
+    const p = cbtPaperById(state.cbt.current);
+    if (p) { p.keys = Object.assign({}, p.keys, r.keys); renderCbtPapers(); }
+  }).catch(function () {
+    box.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+    msg('cbtReviewMsg', 'error', 'Could not reach the server. Nothing was saved.');
+  });
+}
+
+/* ---- scheduling ---- */
+
+function openCbtSchedule(id) {
+  const p = cbtPaperById(id);
+  if (!p) return;
+  state.cbt.current = id;
+  $('cbtScheduleTitle').textContent = 'Schedule: ' + p.year + ' ' + p.subject;
+  $('cbtOpens').value = cbtLocalInput(p.opens);
+  $('cbtCloses').value = cbtLocalInput(p.closes);
+  $('cbtMinutes').value = p.minutes || '';
+  $('cbtTeachers').value = (p.teacherEmails || []).join(', ');
+  $('cbtNewCode').checked = false;
+  $('cbtWithdraw').classList.toggle('hidden', p.status === 'draft');
+  msg('cbtScheduleMsg', p.keys.confirmed < p.keys.total ? 'warn' : '',
+    p.keys.confirmed < p.keys.total ? (p.keys.total - p.keys.confirmed) +
+      ' answers are not checked yet, so this paper cannot be scheduled. You can name its teachers now.' : '');
+  cbtPanels('cbtScheduleCard');
+}
+
+function saveCbtSchedule(kind) {
+  const body = { paperId: state.cbt.current, teacherEmails: $('cbtTeachers').value };
+  if (kind === 'teachers') body.teachersOnly = true;
+  else if (kind === 'withdraw') {
+    if (!window.confirm('Take this paper back to draft? Pupils will not be able to open it.')) return;
+    body.status = 'Draft';
+  } else {
+    body.opens = $('cbtOpens').value;
+    body.closes = $('cbtCloses').value;
+    body.minutes = Number($('cbtMinutes').value);
+    body.newCode = $('cbtNewCode').checked;
+  }
+  msg('cbtScheduleMsg', '', 'Saving...');
+  call('cbtSchedule', body).then(function (r) {
+    if (!r || !r.success) { msg('cbtScheduleMsg', 'error', (r && r.error) || 'Could not save it.'); return; }
+    const text = kind === 'teachers' ? 'Teachers saved.'
+      : kind === 'withdraw' ? 'The paper is back in draft.'
+      : 'Scheduled: ' + r.opensLabel + ' to ' + r.closesLabel + '. The start code shows in the list from an hour before.';
+    msg('cbtScheduleMsg', 'ok', text);
+    loadCbtPapers(text);
+  }).catch(function () { msg('cbtScheduleMsg', 'error', 'Could not reach the server. Nothing was saved.'); });
+}
+
+/* ---- results ---- */
+
+const CBT_STATE_WORDS = { not_started: 'Not started', sitting: 'Sitting now', time_up: 'Time ran out', handed_in: 'Handed in' };
+
+function openCbtResults(id) {
+  state.cbt.current = id;
+  cbtPanels('cbtResultsCard');
+  loadCbtResults();
+}
+
+function loadCbtResults() {
+  msg('cbtResultsMsg', '', 'Loading...');
+  $('cbtResultsBody').innerHTML = '';
+  call('cbtReport', { paperId: state.cbt.current }).then(function (r) {
+    if (!r || !r.success) { msg('cbtResultsMsg', 'error', (r && r.error) || 'Could not load the results.'); return; }
+    state.cbt.report = r;
+    $('cbtResultsTitle').textContent = 'Results: ' + (r.title || (r.year + ' ' + r.paperId));
+    msg('cbtResultsMsg', '', r.showMarks ? '' : 'Marks appear here once the paper has closed.');
+    const s = r.summary;
+    let html = '<div class="stats">' +
+      '<div class="stat"><b>' + s.handedIn + '/' + s.pupils + '</b><span>Handed in</span></div>' +
+      '<div class="stat"><b>' + s.sitting + '</b><span>Sitting now</span></div>' +
+      '<div class="stat"><b>' + s.notStarted + '</b><span>Not started</span></div>' +
+      '<div class="stat"><b>' + s.leftPage + '</b><span>Left the page</span></div>' +
+      (r.showMarks ? '<div class="stat"><b>' + (s.averagePct === null ? '–' : s.averagePct + '%') + '</b><span>Average</span></div>' : '') +
+      '</div>';
+    html += '<p class="muted">Marked against the answers as they stand now, so a corrected answer corrects every mark. ' +
+      'A pupil whose time ran out without handing in is marked on what was saved. ' +
+      '<b>Left the page</b> counts each time the pupil switched tab or app, or minimised the window, and how long they were away in all.</p>';
+    html += '<div class="tableWrap"><table><thead><tr><th>Pupil</th><th>Class</th><th>State</th><th>Answered</th>' +
+      (r.showMarks ? '<th>Score</th>' : '') + '<th>Time taken</th><th>Left the page</th></tr></thead><tbody>' +
+      r.students.map(function (x) {
+        const flags = /handed_in_after_time/.test(x.flags || '') ? ' <span class="chip Closed">after time</span>' : '';
+        const left = x.timesLeft ? '<span class="pct ' + (x.timesLeft > 2 ? 'weak' : 'mid') + '">' + x.timesLeft +
+          (x.timesLeft === 1 ? ' time' : ' times') + '</span><br><span class="muted">' + mmssAway(x.secondsAway) + ' away</span>'
+          : (x.state === 'not_started' ? '<span class="muted">–</span>' : 'Never');
+        return '<tr><td>' + esc(x.name) + '<br><span class="muted">' + esc(x.studentId) + '</span></td>' +
+          '<td>' + esc(x.className) + '</td><td>' + (CBT_STATE_WORDS[x.state] || x.state) + flags + '</td>' +
+          '<td>' + (x.state === 'not_started' ? '–' : x.answered + '/' + x.total) + '</td>' +
+          (r.showMarks ? '<td>' + (x.score === null || x.score === undefined ? '–' : x.score + '/' + x.total + ' ' + pct(x.percent)) + '</td>' : '') +
+          '<td>' + (x.state === 'not_started' ? '–' : x.minutesTaken + ' min') + '</td><td>' + left + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    $('cbtResultsBody').innerHTML = html;
+  }).catch(function () { msg('cbtResultsMsg', 'error', 'Could not reach the server.'); });
+}
+
+/* For entering marks elsewhere (the Results system). Plain CSV, opens in Sheets
+   or Excel. */
+function downloadCbtCsv() {
+  const r = state.cbt.report;
+  if (!r) return;
+  /* Names typed by people go into a spreadsheet: a leading = + @ or - would be
+     read as a formula, so they are made harmless the same way as elsewhere. */
+  const q = function (v) {
+    let t = String(v === null || v === undefined ? '' : v);
+    if (typeof v === 'string') t = t.replace(/^([=+@])/, ' $1').replace(/^-/, '\u2011');
+    return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
+  const rows = [['Student ID', 'Pupil', 'Class', 'State', 'Answered', 'Score', 'Out of', 'Percent', 'Minutes', 'Times left page', 'Seconds away']];
+  r.students.forEach(function (x) {
+    rows.push([x.studentId, x.name, x.className, CBT_STATE_WORDS[x.state] || x.state, x.answered === undefined ? '' : x.answered,
+      x.score === null || x.score === undefined ? '' : x.score, x.total || r.questions, x.percent === null || x.percent === undefined ? '' : x.percent,
+      x.minutesTaken === undefined ? '' : x.minutesTaken, x.timesLeft || 0, x.secondsAway || 0]);
+  });
+  const blob = new Blob([rows.map(function (row) { return row.map(q).join(','); }).join('\r\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = r.paperId + '-results.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 /* ---------- tabs and wiring ---------- */
 
 function showTab(name) {
   state.tab = name;
-  ['assignments', 'reports', 'bank', 'students'].forEach(function (t) {
+  ['assignments', 'reports', 'bank', 'students', 'cbt'].forEach(function (t) {
     $('tab-' + t).classList.toggle('hidden', t !== name);
   });
   document.querySelectorAll('.tabs button').forEach(function (b) {
     b.classList.toggle('on', b.getAttribute('data-tab') === name);
   });
   if (name === 'reports') fillReportPicker();
+  if (name === 'cbt') loadCbtPapers();
   window.scrollTo(0, 0);
 }
 
@@ -1136,6 +1414,29 @@ function wire() {
   $('promoteBtn').addEventListener('click', promote);
   $('promoteAllBtn').addEventListener('click', promoteAll);
   $('checkBtn').addEventListener('click', runCheck);
+
+  $('cbtRefreshBtn').addEventListener('click', function () { loadCbtPapers('Up to date.'); });
+  $('cbtRows').addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('[data-cbt-act]') : null;
+    if (!b) return;
+    const act = b.getAttribute('data-cbt-act'), id = b.getAttribute('data-id');
+    if (act === 'review') openCbtReview(id);
+    else if (act === 'schedule') openCbtSchedule(id);
+    else openCbtResults(id);
+  });
+  document.querySelectorAll('[data-cbt-close]').forEach(function (b) {
+    b.addEventListener('click', function () { cbtPanels(''); window.scrollTo(0, 0); });
+  });
+  $('cbtFilter').addEventListener('change', renderCbtReview);
+  $('cbtReviewBody').addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('.cbtOpt') : null;
+    if (b && !b.disabled) setCbtKey(b);
+  });
+  $('cbtSaveSchedule').addEventListener('click', function () { saveCbtSchedule('schedule'); });
+  $('cbtSaveTeachers').addEventListener('click', function () { saveCbtSchedule('teachers'); });
+  $('cbtWithdraw').addEventListener('click', function () { saveCbtSchedule('withdraw'); });
+  $('cbtResultsRefresh').addEventListener('click', loadCbtResults);
+  $('cbtResultsCsv').addEventListener('click', downloadCbtCsv);
 
   $('issueBtn').addEventListener('click', function () { issueCodes(false); });
   $('resetCodesBtn').addEventListener('click', function () { issueCodes(true); });

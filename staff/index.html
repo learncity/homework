@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 
@@ -53,6 +53,7 @@
       <button type="button" data-tab="reports">Reports</button>
       <button type="button" class="hidden" id="bankTabBtn" data-tab="bank">Question Bank</button>
       <button type="button" class="hidden" id="studentsTabBtn" data-tab="students">Student Codes</button>
+      <button type="button" class="hidden" id="cbtTabBtn" data-tab="cbt">CBT Exams</button>
     </div>
 
     <!-- ASSIGNMENTS -->
@@ -231,10 +232,80 @@
         <div id="codeBody"></div>
       </div>
     </div>
+    <!-- CBT EXAMS: school exam papers sat on screen -->
+    <div id="tab-cbt" class="hidden">
+      <div class="card" id="cbtListCard">
+        <h2>Exam papers</h2>
+        <p class="muted">Papers stay sealed: pupils see nothing until the paper opens and the invigilator gives the start code.
+          Every answer must be checked by the subject teacher before a paper can be scheduled.</p>
+        <div class="actions" style="margin-top:0"><button class="small" id="cbtRefreshBtn" type="button">Refresh</button></div>
+        <p class="msg" id="cbtMsg"></p>
+        <div class="tableWrap"><table>
+          <thead><tr><th>Paper</th><th>Class</th><th>Answers checked</th><th>Status</th><th>When</th><th>Start code</th><th></th></tr></thead>
+          <tbody id="cbtRows"></tbody>
+        </table></div>
+      </div>
+
+      <!-- check the answers: one click on the right option confirms it -->
+      <div class="card hidden" id="cbtReviewCard">
+        <div class="previewHead"><h2 id="cbtReviewTitle">Check the answers</h2>
+          <button class="small" type="button" data-cbt-close>Close</button></div>
+        <div class="bankNote"><b>Click the correct option for each question.</b> That sets the answer and records that you checked it.
+          The option marked <i>Proposed</i> is the suggested answer; it counts only once someone clicks it.
+          To change a question's wording, ask the Head of IT: it is edited in the CBT spreadsheet.</div>
+        <div class="pickerBar">
+          <label class="muted" style="display:flex;align-items:center;gap:7px;margin:0">
+            Show <select id="cbtFilter" style="width:auto;margin:0">
+              <option value="todo">Not yet checked</option>
+              <option value="notes">With a note</option>
+              <option value="all">Every question</option>
+            </select></label>
+          <span class="count" id="cbtReviewCount"></span>
+        </div>
+        <p class="msg" id="cbtReviewMsg"></p>
+        <div id="cbtReviewBody"></div>
+      </div>
+
+      <!-- schedule: Head of School, Head Teacher, Head of IT -->
+      <div class="card hidden" id="cbtScheduleCard">
+        <div class="previewHead"><h2 id="cbtScheduleTitle">Schedule</h2>
+          <button class="small" type="button" data-cbt-close>Close</button></div>
+        <p class="muted">Pupils can start the paper between these times. Each pupil's clock starts when they start, and
+          stops at the closing time, so leave at least the time allowed between the two.</p>
+        <div class="row">
+          <div><label for="cbtOpens">Opens</label><input id="cbtOpens" type="datetime-local"></div>
+          <div><label for="cbtCloses">Closes</label><input id="cbtCloses" type="datetime-local"></div>
+          <div><label for="cbtMinutes">Minutes allowed</label><input id="cbtMinutes" type="number" min="1" max="600"></div>
+        </div>
+        <label for="cbtTeachers">Subject teachers who check this paper (email addresses)</label>
+        <input id="cbtTeachers" type="text" spellcheck="false" placeholder="name@mylearncity.com, ...">
+        <label style="display:flex;align-items:center;gap:9px;margin-top:12px">
+          <input id="cbtNewCode" type="checkbox" style="width:auto;margin:0"> Give this paper a new start code
+        </label>
+        <div class="actions">
+          <button class="primary" id="cbtSaveSchedule" type="button">Save and schedule</button>
+          <button id="cbtSaveTeachers" type="button">Save teachers only</button>
+          <button class="danger" id="cbtWithdraw" type="button">Take it back to draft</button>
+        </div>
+        <p class="msg" id="cbtScheduleMsg"></p>
+      </div>
+
+      <!-- results -->
+      <div class="card hidden" id="cbtResultsCard">
+        <div class="previewHead"><h2 id="cbtResultsTitle">Results</h2>
+          <button class="small" type="button" data-cbt-close>Close</button></div>
+        <div class="actions" style="margin-top:0">
+          <button class="small" id="cbtResultsRefresh" type="button">Refresh</button>
+          <button class="small" id="cbtResultsCsv" type="button">Download as a spreadsheet (CSV)</button>
+        </div>
+        <p class="msg" id="cbtResultsMsg"></p>
+        <div id="cbtResultsBody"></div>
+      </div>
+    </div>
   </section>
 </div>
 
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 <script src="../help.js?v=1" data-app="homeworkstaff"></script>
 </body>
 </html>
