@@ -328,3 +328,46 @@ button:disabled { opacity: .5; cursor: default; }
   #theoryHead { border-bottom: 2px solid #000; margin-bottom: 14pt; }
   .fig { border: 0; max-width: 60%; }
 }
+
+/* ---------- school exams (CBT) ---------- */
+
+/* The exam card is the homework card with a call to action under it. */
+.hw.cbt .go {
+  display: inline-block; margin-top: 12px; padding: 10px 18px; border-radius: 10px;
+  background: var(--indigo); color: #fff; font-size: 17px; font-weight: 700;
+}
+.hw.cbt .meta + .meta { margin-top: 2px; }
+#screenCbt .kicker { font-size: 14px; font-weight: 800; color: var(--indigo-d); text-transform: uppercase; letter-spacing: .6px; }
+#screenCbt h2 { margin-top: 4px; }
+#cbtCode { font-size: 24px; font-weight: 700; letter-spacing: 4px; text-transform: uppercase; text-align: center; }
+ul.rules { margin: 6px 0 4px; padding-left: 20px; font-size: 17px; }
+ul.rules li { margin-bottom: 8px; }
+
+/* Warning after leaving the page: words, not just colour. */
+#qAway { margin: 0 0 14px; }
+
+/* Underlined words in English questions are the point of the question. */
+.prompt u, .opt u { text-decoration-thickness: 2px; text-underline-offset: 3px; }
+
+/* A stacked fraction from the Maths papers: top over bottom, a rule between. */
+.fr { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 .15em; line-height: 1.15; }
+.fr .n { border-bottom: 1.5px solid currentColor; padding: 0 .2em; }
+.fr .d { padding: 0 .2em; }
+sup .fr, sub .fr { font-size: .9em; }
+
+/* Every question number, answered ones filled. */
+#qGridBtn { display: block; margin: -8px 0 12px; font-size: 16px; }
+.qgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 8px; margin: 0 0 18px; }
+.qgrid button {
+  min-height: 46px; padding: 0; font-size: 16px; font-weight: 700; border-radius: 8px;
+  background: #fff; color: var(--muted); border: 1px solid var(--line-d);
+}
+.qgrid button.done { background: var(--indigo-t); color: var(--indigo-d); border-color: #C7D2FE; }
+.qgrid button.on { outline: 3px solid var(--indigo); outline-offset: 1px; }
+.linkBtn { background: none; border: 0; min-height: 0; padding: 4px 0; color: var(--indigo-d); text-decoration: underline; font-weight: 600; }
+
+/* The exam score on the hand-in screen: the one number the pupil gets. */
+.cbtScore { margin: 4px 0 14px; padding: 14px 16px; border-radius: 12px; background: var(--indigo-t, #EEF2FF);
+  color: var(--navy, #1E293B); font-weight: 600; text-align: center; }
+.cbtScore b { display: block; font-size: 34px; font-weight: 800; line-height: 1.2; margin-top: 2px; }
+.cbtScore span { display: block; font-size: 17px; font-weight: 700; }

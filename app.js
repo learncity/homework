@@ -56,6 +56,10 @@ window.addEventListener('error', function (e) {
      offer. An exam is one board at a time, as a real paper is. */
   var BOARD = '';
   var EXAMS = {};
+  /* A school exam in progress: which sitting, the leaving-the-page events not
+     yet sent, and whether answers are waiting to be saved. */
+  var CBT = { active: false, sittingId: '', paperId: '', cards: [], events: [], awayAt: 0, count: 0,
+    dirty: false, picks: 0, saveTimer: null, beat: null, dialog: false, submitting: false };
 
   var POINTS_NOTE = {
     late: 'This was handed in after the due date, so it does not earn Spark Points. It is still recorded.',
@@ -208,7 +212,7 @@ window.addEventListener('error', function (e) {
     return h;
   }
 
-  var SCREENS = ['SignIn', 'List', 'Practice', 'Progress', 'Quiz', 'Results', 'Self', 'Theory'];
+  var SCREENS = ['SignIn', 'List', 'Practice', 'Progress', 'Quiz', 'Results', 'Self', 'Theory', 'Cbt', 'CbtDone'];
 
   function show(name) {
     SCREENS.forEach(function (s) {
@@ -324,12 +328,14 @@ window.addEventListener('error', function (e) {
     ME.name = r.student.name;
     ME.className = r.student.className;
     $('who').textContent = ME.name + ' · ' + ME.className;
-    cachePut('list', { student: r.student, assignments: r.assignments });
-    renderList(r.assignments);
+    cachePut('list', { student: r.student, assignments: r.assignments, cbt: r.cbt || [] });
+    renderList(r.assignments, r.cbt);
     show('List');
   }
 
   function signOut() {
+    if (CBT.active && !cbtConfirm('Sign out in the middle of your exam? Your answers so far are saved, and the clock keeps running.')) return;
+    cbtStop();
     stopTimer();
     stopTheoryTimer();
     AUTH = { studentEmail: '', studentCode: '' };
@@ -353,7 +359,7 @@ window.addEventListener('error', function (e) {
       ME.name = seen.student.name;
       ME.className = seen.student.className;
       $('who').textContent = ME.name + ' \u00b7 ' + ME.className;
-      renderList(seen.assignments);
+      renderList(seen.assignments, seen.cbt);
       say('listMsg', '', 'Updating...');
       show('List');
     } else {
@@ -365,8 +371,8 @@ window.addEventListener('error', function (e) {
         keepAuth(remembered && $('remember').checked);
         if (seen && TAB === 'List' && !$('screenList').classList.contains('hidden')) {
           say('listMsg', '', '');
-          cachePut('list', { student: r.student, assignments: r.assignments });
-          renderList(r.assignments);
+          cachePut('list', { student: r.student, assignments: r.assignments, cbt: r.cbt || [] });
+          renderList(r.assignments, r.cbt);
         } else if (!seen) {
           onSignedIn(r);
         }
@@ -390,7 +396,7 @@ window.addEventListener('error', function (e) {
 
   function refreshList(message) {
     var seen = cacheGet('list');
-    if (seen) { renderList(seen.assignments); show('List'); say('listMsg', '', 'Updating...'); }
+    if (seen) { renderList(seen.assignments, seen.cbt); show('List'); say('listMsg', '', 'Updating...'); }
     else { $('listRows').innerHTML = skeleton(3); say('listMsg', '', ''); show('List'); }
     api('homework.listAssignments', null, function (r) {
       if (!r.success) {
@@ -398,13 +404,14 @@ window.addEventListener('error', function (e) {
         return;
       }
       say('listMsg', message ? 'ok' : '', message || '');
-      cachePut('list', { student: r.student, assignments: r.assignments });
-      renderList(r.assignments);
+      cachePut('list', { student: r.student, assignments: r.assignments, cbt: r.cbt || [] });
+      renderList(r.assignments, r.cbt);
       show('List');
     });
   }
 
-  function renderList(list) {
+  function renderList(list, cbt) {
+    renderCbtCards(cbt || []);
     var box = $('listRows');
     if (!list.length) {
       box.innerHTML = '<div class="card"><p>Nothing has been set for ' + esc(ME.className) +
@@ -500,6 +507,282 @@ window.addEventListener('error', function (e) {
       if (!r.success) { say('listMsg', 'error', r.error); return; }
       startQuiz(r);
     });
+  }
+
+  /* ---------- school exams (CBT) ----------
+     Papers the school sets for the end of term, sat in a classroom on the day.
+     The card says when it opens; the paper needs the invigilator's start code;
+     leaving the page is recorded and the pupil is told so on coming back. */
+
+  /* Exam text carries a little markup from the Word papers: [u]underlined[/u]
+     (English questions turn on the underlined word), [f]top|bottom[/f] for a
+     stacked fraction, and [sup]/[sub]. Escaped first, like everything else, so
+     only these few tags can become markup. */
+  function fmtCbt(v) {
+    var s = fmt(v);
+    s = s.replace(/\[u\]([\s\S]*?)\[\/u\]/g, '<u>$1</u>');
+    for (var i = 0; i < 3; i++) {
+      s = s.replace(/\[f\]([^\[\]|]*(?:\[(?!\/?f\])[^\]]*\][^\[\]|]*)*)\|([\s\S]*?)\[\/f\]/g,
+        '<span class="fr"><span class="n">$1</span><span class="d">$2</span></span>');
+    }
+    return s.replace(/\[sup\]([\s\S]*?)\[\/sup\]/g, '<sup>$1</sup>')
+      .replace(/\[sub\]([\s\S]*?)\[\/sub\]/g, '<sub>$1</sub>');
+  }
+
+  /* A section's instruction (and any passage or data with it) sits above every
+     question in that section, set apart in reading type. */
+  function cbtPassage(text) {
+    if (!text) return '';
+    return '<div class="passage">' + String(text).split('\n').map(function (l) {
+      return l ? '<span class="ln">' + fmtCbt(l) + '</span>' : '<span class="gap"></span>';
+    }).join('') + '</div>';
+  }
+
+  /* Exam diagrams come inside the paper, never from the public figures folder,
+     and only a plain image data address is accepted. */
+  function cbtFig(src) {
+    return /^data:image\/(png|jpeg|gif|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(src || '')
+      ? '<img class="fig" src="' + src + '" alt="Diagram for this question">' : '';
+  }
+
+  var CBT_STATE = {
+    upcoming: { tag: 'soon', st: 'st-todo', label: 'Coming up' },
+    open: { tag: 'late', st: 'st-late', label: 'Open now' },
+    in_progress: { tag: 'open', st: 'st-late', label: 'Started' },
+    handed_in: { tag: 'done', st: 'st-done', label: 'Handed in' },
+    missed: { tag: 'late', st: 'st-late', label: 'Missed' }
+  };
+
+  function renderCbtCards(cards) {
+    CBT.cards = cards;
+    var box = $('cbtRows');
+    if (!box) return;
+    if (!cards.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<h2 class="sect">Exams</h2>' + cards.map(function (c) {
+      var k = CBT_STATE[c.state] || CBT_STATE.upcoming;
+      var when = c.state === 'upcoming' ? 'Opens ' + c.opensLabel
+        : (c.state === 'open' || c.state === 'in_progress') ? 'Closes ' + c.closesLabel
+        : c.state === 'handed_in' ? (c.score === null || c.score === undefined ? 'Handed in.'
+          : 'Your score: ' + c.score + ' out of ' + c.total + ' (' + c.percent + '%)')
+        : 'This paper has closed.';
+      var inner = '<span class="top"><span class="kicker">' + esc(c.subject) + ' exam</span>' +
+        '<span class="tag ' + k.tag + '">' + esc(k.label) + '</span></span>' +
+        '<span class="ttl">' + esc(c.title) + '</span>' +
+        '<span class="meta">' + c.questions + ' questions \u00b7 ' + c.minutes + ' minutes</span>' +
+        '<span class="meta">' + esc(when) + '</span>';
+      var canOpen = c.state === 'open' || c.state === 'in_progress';
+      return canOpen
+        ? '<button class="card hw cbt ' + k.st + '" type="button" data-cbt="' + esc(c.paperId) + '">' + inner +
+          '<span class="go">' + (c.state === 'open' ? 'Start the exam' : 'Carry on') + '</span></button>'
+        : '<div class="card hw cbt ' + k.st + '">' + inner + '</div>';
+    }).join('') + '<h2 class="sect">Homework</h2>';
+  }
+
+  function openCbt(paperId) {
+    var c = null;
+    CBT.cards.forEach(function (x) { if (x.paperId === paperId) c = x; });
+    if (!c) return;
+    CBT.paperId = paperId;
+    $('cbtKicker').textContent = c.subject + ' exam';
+    $('cbtTitle').textContent = c.title;
+    $('cbtMeta').textContent = c.questions + ' questions \u00b7 ' + c.minutes + ' minutes \u00b7 closes ' + c.closesLabel;
+    $('cbtCode').value = store('session', 'get', 'lc_cbt_code_' + paperId) || '';
+    $('cbtStartBtn').textContent = c.state === 'in_progress' ? 'Carry on' : 'Start';
+    say('cbtMsg', '', '');
+    show('Cbt');
+    if (!$('cbtCode').value) $('cbtCode').focus();
+  }
+
+  function startCbt() {
+    var code = $('cbtCode').value.trim();
+    if (!code) { say('cbtMsg', 'error', 'Type the start code your invigilator gives you.'); return; }
+    $('cbtStartBtn').disabled = true;
+    say('cbtMsg', '', 'Opening the paper...');
+    api('homework.cbtStart', { paperId: CBT.paperId, startCode: code }, function (r) {
+      $('cbtStartBtn').disabled = false;
+      if (!r.success) { say('cbtMsg', 'error', r.error); return; }
+      say('cbtMsg', '', '');
+      store('session', 'set', 'lc_cbt_code_' + CBT.paperId, code);
+      startQuiz(r);
+      say('quizMsg', '', r.resumed
+        ? 'Welcome back. Your answers so far are here, and the clock kept running.'
+        : 'The clock has started. Good luck.');
+    });
+  }
+
+  /* ---- leaving the page ----
+     Switching tab, switching app or minimising all hide the page or take its
+     focus. Each time the pupil comes back, how long they were away is recorded
+     and they are told, in words, that it has been. Under a second is a flicker
+     (a keyboard opening, a system pop-up) and is not counted. */
+  function cbtEventsKey() { return 'lc_cbt_events_' + CBT.sittingId; }
+
+  function cbtLeave() {
+    if (!CBT.active || CBT.dialog || CBT.awayAt) return;
+    CBT.awayAt = Date.now();
+  }
+
+  function cbtReturn() {
+    if (!CBT.active || !CBT.awayAt) return;
+    if (document.hidden || (document.hasFocus && !document.hasFocus())) return;
+    var secs = Math.round((Date.now() - CBT.awayAt) / 1000);
+    var when = CBT.awayAt;
+    CBT.awayAt = 0;
+    if (secs < 1) return;
+    CBT.events.push({ at: when, away: secs });
+    store('session', 'set', cbtEventsKey(), JSON.stringify(CBT.events));
+    CBT.count++;
+    showAway();
+    cbtScheduleSave(1500);
+  }
+
+  function showAway() {
+    var el = $('qAway');
+    if (!CBT.count) { el.classList.add('hidden'); return; }
+    el.innerHTML = '<b>You left the exam page.</b> That is recorded, with how long you were away, and your teacher sees it. ' +
+      'Times so far: <b>' + CBT.count + '</b>.';
+    el.classList.remove('hidden');
+  }
+
+  function cbtTrack(on) {
+    var f = on ? 'addEventListener' : 'removeEventListener';
+    document[f]('visibilitychange', cbtVisibility);
+    window[f]('blur', cbtLeave);
+    window[f]('focus', cbtReturn);
+    window[f]('beforeunload', cbtBeforeUnload);
+  }
+
+  function cbtVisibility() { if (document.hidden) cbtLeave(); else cbtReturn(); }
+
+  /* Closing or reloading the tab mid-exam asks first. The answers are safe
+     either way; the question is only there to stop it happening by accident. */
+  function cbtBeforeUnload(e) {
+    if (!CBT.active) return undefined;
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  }
+
+  /* The browser's own pop-ups take the page's focus; these are ours, so they
+     are not counted as leaving. */
+  function cbtConfirm(text) {
+    CBT.dialog = true;
+    var yes = window.confirm(text);
+    window.setTimeout(function () { CBT.dialog = false; }, 300);
+    return yes;
+  }
+
+  function cbtBegin(r) {
+    cbtStop();
+    CBT.active = true;
+    CBT.sittingId = r.sittingId;
+    CBT.paperId = r.paperId || CBT.paperId;
+    CBT.count = r.timesLeftPage || 0;
+    CBT.picks = 0;
+    CBT.dirty = false;
+    CBT.submitting = false;
+    CBT.awayAt = 0;
+    try { CBT.events = JSON.parse(store('session', 'get', cbtEventsKey()) || '[]') || []; } catch (e) { CBT.events = []; }
+    showAway();
+    cbtTrack(true);
+    /* A steady save, so a pupil who answers slowly still has their work on the
+       server if the device dies. */
+    CBT.beat = window.setInterval(function () { if (CBT.dirty || CBT.events.length) cbtSave(); }, 30000);
+  }
+
+  function cbtStop() {
+    cbtTrack(false);
+    if (CBT.saveTimer) { window.clearTimeout(CBT.saveTimer); CBT.saveTimer = null; }
+    if (CBT.beat) { window.clearInterval(CBT.beat); CBT.beat = null; }
+    CBT.active = false;
+    $('qAway').classList.add('hidden');
+  }
+
+  function cbtScheduleSave(ms) {
+    if (CBT.saveTimer) window.clearTimeout(CBT.saveTimer);
+    CBT.saveTimer = window.setTimeout(cbtSave, ms);
+  }
+
+  function cbtSave() {
+    if (!CBT.active || CBT.submitting) return;
+    if (CBT.saveTimer) { window.clearTimeout(CBT.saveTimer); CBT.saveTimer = null; }
+    var events = CBT.events.slice();
+    CBT.dirty = false;
+    api('homework.cbtSave', { sittingId: CBT.sittingId, answers: Q.answers, events: events }, function (r) {
+      if (!r.success) {
+        CBT.dirty = true;
+        if (/already been handed in/.test(r.error || '')) cbtFinished({ answered: answeredCount(), total: Q.questions.length });
+        return;
+      }
+      /* Only the events that went are cleared; any that happened meanwhile stay. */
+      CBT.events = CBT.events.slice(events.length);
+      store('session', 'set', cbtEventsKey(), JSON.stringify(CBT.events));
+      if (typeof r.timesLeftPage === 'number' && r.timesLeftPage > CBT.count) { CBT.count = r.timesLeftPage; showAway(); }
+      /* The server's clock is the one that counts. */
+      if (typeof r.secondsLeft === 'number' && TIMER) restartTimerIfDrifted(r.secondsLeft);
+    });
+  }
+
+  function answeredCount() {
+    var n = 0;
+    Q.questions.forEach(function (x) { if (Q.answers[x.id]) n++; });
+    return n;
+  }
+
+  function cbtSubmit(auto) {
+    if (CBT.submitting) return;
+    var n = Q.questions.length, missing = n - answeredCount();
+    if (!auto && !cbtConfirm(missing > 0
+      ? 'You have left ' + missing + ' question' + (missing === 1 ? '' : 's') + ' unanswered. Hand in your exam anyway? You cannot change it afterwards.'
+      : 'Hand in your exam? You cannot change it afterwards.')) return;
+    CBT.submitting = true;
+    stopTimer();
+    $('nextBtn').disabled = true;
+    say('quizMsg', '', auto ? 'Time is up. Handing in your exam...' : 'Handing in...');
+    var events = CBT.events.slice();
+    api('homework.cbtSubmit', { sittingId: CBT.sittingId, answers: Q.answers, events: events, auto: auto === true }, function (r) {
+      $('nextBtn').disabled = false;
+      if (!r.success) {
+        if (/already been handed in/.test(r.error || '')) { cbtFinished({ answered: answeredCount(), total: n }); return; }
+        CBT.submitting = false;
+        /* Never leave a pupil stuck when the time is up: the answers are already
+           saved, so keep trying quietly. */
+        if (auto) { say('quizMsg', 'error', 'Could not reach the school server. Trying again...'); window.setTimeout(function () { cbtSubmit(true); }, 8000); }
+        else say('quizMsg', 'error', r.error);
+        return;
+      }
+      cbtFinished(r);
+    });
+  }
+
+  function cbtFinished(r) {
+    cbtStop();
+    store('session', 'remove', draftKey(CBT.sittingId));
+    store('session', 'remove', cbtEventsKey());
+    /* The score and nothing else: which questions were right is never shown. */
+    $('cbtDoneText').textContent = 'You answered ' + r.answered + ' of ' + r.total + ' questions. ' +
+      (r.late ? 'It was handed in after the time ran out, so only the answers saved in time count. ' : '');
+    var sc = $('cbtDoneScore');
+    if (typeof r.score === 'number') {
+      sc.innerHTML = 'Your score<b>' + r.score + ' / ' + r.total + '</b><span>' + r.percent + '%</span>';
+      sc.classList.remove('hidden');
+    } else {
+      sc.classList.add('hidden');
+    }
+    say('quizMsg', '', '');
+    show('CbtDone');
+  }
+
+  /* The question grid: every number, answered ones filled in, so a pupil on a
+     long paper can go straight back to the ones they skipped. */
+  function renderGrid() {
+    var g = $('qGrid');
+    if (g.classList.contains('hidden')) return;
+    g.innerHTML = Q.questions.map(function (q, i) {
+      return '<button type="button" data-i="' + i + '" class="' + (Q.answers[q.id] ? 'done' : '') +
+        (i === Q.i ? ' on' : '') + '" aria-label="Question ' + (i + 1) + (Q.answers[q.id] ? ', answered' : ', not answered') + '">' +
+        (i + 1) + '</button>';
+    }).join('');
   }
 
   /* ---------- practice ---------- */
@@ -749,10 +1032,22 @@ window.addEventListener('error', function (e) {
     Q.answers = {};
     Q.i = 0;
     Q.mode = r.mode || 'Scored';
+    /* An exam's attempt is its sitting. What the server saved comes first; what
+       this device has that the server does not yet is laid over it. */
+    if (Q.mode === 'CBT') {
+      r.attemptId = r.sittingId;
+      Q.answers = r.answers || {};
+    }
     var saved = store('session', 'get', draftKey(r.attemptId));
     if (saved) {
-      try { Q.answers = JSON.parse(saved) || {}; } catch (e) { Q.answers = {}; }
+      try {
+        var d = JSON.parse(saved) || {};
+        for (var k in d) { if (Object.prototype.hasOwnProperty.call(d, k)) Q.answers[k] = d[k]; }
+      } catch (e) { /* a broken draft is ignored */ }
     }
+    $('qGridBtn').classList.toggle('hidden', Q.mode !== 'CBT');
+    $('qGrid').classList.add('hidden');
+    if (Q.mode === 'CBT') cbtBegin(r); else cbtStop();
     say('quizMsg', '', r.late
       ? 'This is past its due date. You can still finish it, but it will not earn Spark Points.'
       : (r.round > 1 ? 'Retry — these are new questions on the topics you missed.' : ''));
@@ -767,6 +1062,7 @@ window.addEventListener('error', function (e) {
      tab buys a student nothing. */
   function startTimer(seconds) {
     var endsAt = Date.now() + seconds * 1000;
+    TIMER_ENDS = endsAt;
     var el = $('qTimer');
     el.classList.remove('hidden');
     var tick = function () {
@@ -776,11 +1072,16 @@ window.addEventListener('error', function (e) {
       if (left <= 0) {
         stopTimer();
         say('quizMsg', 'error', 'Time is up. Handing in what you have.');
-        submitQuiz(true);
+        if (Q.mode === 'CBT') cbtSubmit(true); else submitQuiz(true);
       }
     };
     tick();
     TIMER = window.setInterval(tick, 1000);
+  }
+
+  var TIMER_ENDS = 0;
+  function restartTimerIfDrifted(secondsLeft) {
+    if (Math.abs((TIMER_ENDS - Date.now()) / 1000 - secondsLeft) > 5) { stopTimer(); startTimer(secondsLeft); }
   }
 
   function stopTimer() {
@@ -795,7 +1096,10 @@ window.addEventListener('error', function (e) {
     var n = Q.questions.length;
     $('qProgress').textContent = 'Question ' + (Q.i + 1) + ' of ' + n;
     $('qTrack').style.width = Math.round(100 * (Q.i + 1) / n) + '%';
-    $('qPrompt').innerHTML = (q.topic ? '<span class="topic">' + esc(q.topic) + '</span>' : '') + fmtPrompt(q.prompt) + figHtml(q);
+    var cbt = Q.mode === 'CBT';
+    $('qPrompt').innerHTML = cbt
+      ? cbtPassage(q.instruction) + '<div>' + fmtCbt(q.prompt) + '</div>' + cbtFig(q.figure)
+      : (q.topic ? '<span class="topic">' + esc(q.topic) + '</span>' : '') + fmtPrompt(q.prompt) + figHtml(q);
 
     var picked = Q.answers[q.id] || '';
     $('qOptions').innerHTML = ['A', 'B', 'C', 'D'].filter(function (L) {
@@ -803,19 +1107,26 @@ window.addEventListener('error', function (e) {
     }).map(function (L) {
       return '<button class="card opt' + (picked === L ? ' picked' : '') +
         '" type="button" data-letter="' + L + '">' +
-        '<span class="ltr">' + L + '</span><span>' + esc(q.options[L]) + '</span></button>';
+        '<span class="ltr">' + L + '</span><span>' + (cbt ? fmtCbt(q.options[L]) : esc(q.options[L])) + '</span></button>';
     }).join('');
+    if (cbt) renderGrid();
 
     var answered = 0;
     Q.questions.forEach(function (x) { if (Q.answers[x.id]) answered++; });
     $('answeredCount').textContent = answered + '/' + n;
     $('prevBtn').disabled = Q.i === 0;
-    $('nextBtn').textContent = (Q.i === n - 1) ? 'Finish' : 'Next';
+    $('nextBtn').textContent = (Q.i === n - 1) ? (cbt ? 'Hand in' : 'Finish') : 'Next';
   }
 
   function pick(letter) {
     Q.answers[Q.questions[Q.i].id] = letter;
     store('session', 'set', draftKey(Q.attempt.attemptId), JSON.stringify(Q.answers));
+    if (Q.mode === 'CBT') {
+      CBT.dirty = true;
+      CBT.picks++;
+      /* Every fifth answer goes straight away; otherwise within twenty seconds. */
+      if (CBT.picks % 5 === 0) cbtSave(); else cbtScheduleSave(20000);
+    }
     renderQuestion();
     if (Q.i < Q.questions.length - 1) {
       window.setTimeout(function () { Q.i++; renderQuestion(); }, 180);
@@ -823,6 +1134,7 @@ window.addEventListener('error', function (e) {
   }
 
   function submitQuiz(force) {
+    if (Q.mode === 'CBT') { cbtSubmit(force === true); return; }
     var n = Q.questions.length, answered = 0;
     Q.questions.forEach(function (x) { if (Q.answers[x.id]) answered++; });
     var missing = n - answered;
@@ -1133,6 +1445,28 @@ window.addEventListener('error', function (e) {
     $('scode').addEventListener('keydown', function (e) { if (e.key === 'Enter') signIn(); });
     $('semail').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('scode').focus(); });
     $('signOut').addEventListener('click', signOut);
+
+    $('cbtRows').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-cbt]') : null;
+      if (b) openCbt(b.getAttribute('data-cbt'));
+    });
+    $('cbtStartBtn').addEventListener('click', startCbt);
+    $('cbtCode').addEventListener('keydown', function (e) { if (e.key === 'Enter') startCbt(); });
+    $('cbtBackBtn').addEventListener('click', function () { refreshList(); });
+    $('cbtDoneBtn').addEventListener('click', function () { refreshList(); });
+    $('qGridBtn').addEventListener('click', function () {
+      $('qGrid').classList.toggle('hidden');
+      $('qGridBtn').textContent = $('qGrid').classList.contains('hidden') ? 'See all questions' : 'Hide the list';
+      renderGrid();
+    });
+    $('qGrid').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-i]') : null;
+      if (!b) return;
+      Q.i = Number(b.getAttribute('data-i'));
+      $('qGrid').classList.add('hidden');
+      $('qGridBtn').textContent = 'See all questions';
+      renderQuestion();
+    });
 
     $('listRows').addEventListener('click', function (e) {
       /* An exam card holds a button per paper; everything else is one button. */

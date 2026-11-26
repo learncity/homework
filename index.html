@@ -14,7 +14,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 
@@ -58,6 +58,7 @@
   <!-- 2. assignment list -->
   <section id="screenList" class="hidden">
     <p class="msg" id="listMsg"></p>
+    <div id="cbtRows"></div>
     <div id="listRows"></div>
   </section>
 
@@ -102,11 +103,45 @@
     <div id="progressBody"></div>
   </section>
 
+  <!-- 2d. a school exam: the start code, then the paper on the quiz screen -->
+  <section id="screenCbt" class="hidden">
+    <div class="card">
+      <span class="kicker" id="cbtKicker">Exam</span>
+      <h2 id="cbtTitle">Exam</h2>
+      <p class="muted" id="cbtMeta"></p>
+      <ul class="rules">
+        <li>The time starts when you press <b>Start</b>, and the paper hands itself in when the time is up.</li>
+        <li>You can sit this paper once. Your answers are saved as you go.</li>
+        <li>You will not be told whether an answer is right while you work. You see your score when you hand in.</li>
+        <li><b>Stay on this page.</b> If you switch to another tab or app, or minimise the window, it is recorded and your teacher sees it.</li>
+      </ul>
+      <label for="cbtCode">Start code</label>
+      <input id="cbtCode" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" enterkeyhint="go">
+      <p class="muted" style="margin-top:8px">Your invigilator will tell you the code.</p>
+      <button class="primary block" id="cbtStartBtn" type="button" style="margin-top:14px">Start</button>
+      <p class="msg" id="cbtMsg"></p>
+      <button class="block" id="cbtBackBtn" type="button" style="margin-top:10px">Back</button>
+    </div>
+  </section>
+
+  <!-- 2e. a school exam, handed in: the score only, never which questions were right -->
+  <section id="screenCbtDone" class="hidden">
+    <div class="card">
+      <h2>Handed in</h2>
+      <p class="cbtScore hidden" id="cbtDoneScore" role="status"></p>
+      <p id="cbtDoneText"></p>
+      <button class="primary block" id="cbtDoneBtn" type="button">Back to my homework</button>
+    </div>
+  </section>
+
   <!-- 3. quiz -->
   <section id="screenQuiz" class="hidden">
+    <div class="banner warn hidden" id="qAway" role="alert"></div>
     <div class="card">
       <div class="progress"><span id="qProgress"></span><span class="timer hidden" id="qTimer"></span></div>
       <div class="track"><span id="qTrack" style="width:0%"></span></div>
+      <button class="linkBtn hidden" id="qGridBtn" type="button">See all questions</button>
+      <div class="qgrid hidden" id="qGrid"></div>
       <div class="prompt" id="qPrompt"></div>
       <div id="qOptions"></div>
     </div>
@@ -187,7 +222,7 @@
   </div>
 </div>
 
-<script src="app.js?v=8"></script>
+<script src="app.js?v=10"></script>
 <script src="help.js?v=1" data-app="homework" data-email-field="semail" data-code-field="scode" data-bottom="88"></script>
 </body>
 </html>
