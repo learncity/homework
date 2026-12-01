@@ -231,6 +231,17 @@
         <p class="msg" id="codeMsg"></p>
         <div id="codeBody"></div>
       </div>
+
+      <div class="card">
+        <h2>One pupil</h2>
+        <p class="muted">For a pupil who has lost their code, never got the email, or has locked themselves out.
+          <b>Resend</b> emails the code they already have. <b>New code</b> replaces it: the old code, and the button in
+          any earlier email, stop working. Either way the pupil can sign in straight away, even if they were locked out.
+          With &ldquo;Email the code&rdquo; unticked, a new code is shown here for you to give them by hand.</p>
+        <div class="actions"><button id="showPupilsBtn" type="button">Show the pupils in this class</button></div>
+        <p class="msg" id="pupilMsg"></p>
+        <div id="pupilCodes"></div>
+      </div>
     </div>
     <!-- CBT EXAMS: school exam papers sat on screen -->
     <div id="tab-cbt" class="hidden">
@@ -305,7 +316,7 @@
   </section>
 </div>
 
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 <script src="../help.js?v=1" data-app="homeworkstaff"></script>
 </body>
 </html>
