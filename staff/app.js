@@ -1049,7 +1049,86 @@ function issueCodes(reset) {
           r.failures.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ul>';
       }
       $('codeBody').innerHTML = html;
+      /* The one-pupil list below shows who has a code, so it would now be out of
+         date. Redrawn only if it is already open. */
+      if ($('pupilCodes').innerHTML) loadPupilCodes();
     }).catch(function () { btn.disabled = false; msg('codeMsg', 'error', 'Could not reach the server.'); });
+}
+
+/* ---------- one pupil's code ----------
+   The class list with a Resend and a New code button per pupil. The codes are
+   never shown in the list: it is open on a teacher's screen, and the email
+   reaches the pupil without passing anyone else's eyes. A new code appears on
+   screen only when the teacher chose not to email it, or the email failed. */
+
+function pupilStatus(p) {
+  if (p.noId) return '<span class="chip Closed">No student ID</span><br><span class="muted">Add one in STUDENTS.</span>';
+  if (p.noEmail) return '<span class="chip Closed">No email</span><br><span class="muted">Cannot sign in until STUDENTS has one.</span>';
+  if (p.sharedEmail) return '<span class="chip Closed">Shared email</span><br><span class="muted">Another pupil has this address.</span>';
+  return (p.hasCode ? '<span class="chip Published">Has a code</span>' : '<span class="chip Draft">No code</span>') +
+    (p.lockedOut ? ' <span class="chip Closed">Locked out</span><br><span class="muted">Too many wrong tries. ' +
+      'Either button lets them in now; otherwise it clears within 15 minutes.</span>' : '');
+}
+
+function pupilButtons(p) {
+  if (p.noId || p.noEmail || p.sharedEmail) return '';
+  const data = ' data-id="' + esc(p.studentId) + '" data-name="' + esc(p.name) + '" data-has="' + (p.hasCode ? '1' : '') + '"';
+  return (p.hasCode ? '<button class="small" type="button" data-code-act="resend"' + data + '>Resend</button> ' : '') +
+    '<button class="small" type="button" data-code-act="new"' + data + '>' + (p.hasCode ? 'New code' : 'Give a code') + '</button>';
+}
+
+/* `after` is the message for what was just done, shown once the fresh list is
+   on screen, so the redraw does not wipe the confirmation. */
+function loadPupilCodes(after, cls) {
+  const className = $('codeClass').value;
+  if (!className) { msg('pupilMsg', 'error', 'Choose a class first.'); return Promise.resolve(); }
+  if (!after) msg('pupilMsg', '', 'Loading...');
+  return call('listStudentCodes', { className: className }).then(function (r) {
+    if (!r || !r.success) { msg('pupilMsg', 'error', (r && r.error) || 'Could not load the class.'); return; }
+    msg('pupilMsg', after ? (cls || 'ok') : '', after || '');
+    $('pupilCodes').innerHTML = '<div class="tableWrap"><table><thead><tr><th>Pupil</th><th>Email</th>' +
+      '<th>Code</th><th></th></tr></thead><tbody>' +
+      r.pupils.map(function (p) {
+        return '<tr data-pupil="' + esc(p.studentId) + '"><td>' + esc(p.name) + '<br><span class="muted">' + esc(p.studentId) + '</span></td>' +
+          '<td>' + (p.email ? esc(p.email) : '<span class="muted">–</span>') + '</td>' +
+          '<td>' + pupilStatus(p) + '</td><td class="codeActs" style="white-space:nowrap">' + pupilButtons(p) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }).catch(function () { msg('pupilMsg', 'error', 'Could not reach the server.'); });
+}
+
+function pupilCodeAction(btn) {
+  const act = btn.getAttribute('data-code-act'), id = btn.getAttribute('data-id'), name = btn.getAttribute('data-name');
+  const hasCode = !!btn.getAttribute('data-has');
+  if (act === 'new' && hasCode && !window.confirm('Give ' + name + ' a new code?\n\n' +
+    'The code they have now, and the button in any earlier email, will stop working.')) return;
+  const notify = $('codeNotify').checked;
+  btn.disabled = true;
+  msg('pupilMsg', '', act === 'resend' ? 'Sending...' : 'Making a new code...');
+  const request = act === 'resend'
+    ? call('resendStudentCode', { studentId: id })
+    : call('resetStudentCode', { studentId: id, notify: notify });
+  request.then(function (r) {
+    btn.disabled = false;
+    if (!r || !r.success) { msg('pupilMsg', 'error', (r && r.error) || 'Could not do that.'); return; }
+    let text, cls = 'ok';
+    if (act === 'resend') {
+      text = r.name + '’s code has been emailed to ' + r.emailedTo + ' again. They can sign in straight away.';
+    } else if (r.emailed) {
+      text = r.name + (r.hadCode ? ' has a new code' : ' has a code') + ', emailed to ' + r.emailedTo + '.' +
+        (r.hadCode ? ' The old one no longer works.' : '');
+    } else {
+      /* Not emailed, by choice or because the email failed: the code is shown
+         so the pupil is not left with no way in. */
+      cls = r.emailError ? 'warn' : 'ok';
+      text = (r.emailError ? 'The email did not send (' + r.emailError + '). ' : '') +
+        r.name + '’s ' + (r.hadCode ? 'new ' : '') + 'code is ' + r.code + '. Give it to them yourself' +
+        (r.hadCode ? '; the old one no longer works.' : '.');
+    }
+    loadPupilCodes(text, cls);
+  }).catch(function () {
+    btn.disabled = false;
+    msg('pupilMsg', 'error', 'Could not reach the server. Nothing was changed.');
+  });
 }
 
 /* ---------- CBT exams ----------
@@ -1305,7 +1384,7 @@ function downloadCbtCsv() {
      read as a formula, so they are made harmless the same way as elsewhere. */
   const q = function (v) {
     let t = String(v === null || v === undefined ? '' : v);
-    if (typeof v === 'string') t = t.replace(/^([=+@])/, ' $1').replace(/^-/, '\u2011');
+    if (typeof v === 'string') t = t.replace(/^([=+@])/, ' $1').replace(/^-/, '‑');
     return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
   };
   const rows = [['Student ID', 'Pupil', 'Class', 'State', 'Answered', 'Score', 'Out of', 'Percent', 'Minutes', 'Times left page', 'Seconds away']];
@@ -1440,6 +1519,16 @@ function wire() {
 
   $('issueBtn').addEventListener('click', function () { issueCodes(false); });
   $('resetCodesBtn').addEventListener('click', function () { issueCodes(true); });
+  $('showPupilsBtn').addEventListener('click', function () { loadPupilCodes(); });
+  $('pupilCodes').addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('[data-code-act]') : null;
+    if (b && !b.disabled) pupilCodeAction(b);
+  });
+  /* A list left open for one class must not take a click meant for another. */
+  $('codeClass').addEventListener('change', function () {
+    $('pupilCodes').innerHTML = '';
+    msg('pupilMsg', '', '');
+  });
 
   /* A link from the access email: ?email=...&code=... — sign in and strip it,
      exactly as the Results and Spark Points portals do. */
