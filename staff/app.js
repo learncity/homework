@@ -1201,7 +1201,8 @@ function renderCbtPapers() {
       : esc(p.opensLabel) + '<br><span class="muted">to ' + esc(p.closesLabel) + ', ' + p.minutes + ' min</span>';
     const code = p.startCode ? '<span class="startCode">' + esc(p.startCode) + '</span>'
       : (p.status === 'scheduled' ? '<span class="muted">shown an hour before</span>' : '<span class="muted">–</span>');
-    const sat = p.started ? '<br><span class="muted">' + p.handedIn + ' handed in, ' + (p.started - p.handedIn) + ' sitting</span>' : '';
+    const sat = (p.started ? '<br><span class="muted">' + p.handedIn + ' handed in, ' + (p.started - p.handedIn) + ' sitting</span>' : '') +
+      (p.sittingAfterClose ? '<br><span class="pct mid">' + p.sittingAfterClose + ' on time given after closing</span>' : '');
     return '<tr><td><b>' + esc(p.subject) + '</b><br><span class="muted">' + esc(p.paperId) + ' · ' + p.questions + ' questions</span></td>' +
       '<td>' + esc(p.year) + '</td><td>' + checked + '</td>' +
       '<td><span class="chip ' + st[1] + '">' + st[0] + '</span>' + sat + '</td>' +
@@ -1342,7 +1343,7 @@ function openCbtResults(id) {
 function loadCbtResults() {
   msg('cbtResultsMsg', '', 'Loading...');
   $('cbtResultsBody').innerHTML = '';
-  call('cbtReport', { paperId: state.cbt.current }).then(function (r) {
+  return call('cbtReport', { paperId: state.cbt.current }).then(function (r) {
     if (!r || !r.success) { msg('cbtResultsMsg', 'error', (r && r.error) || 'Could not load the results.'); return; }
     state.cbt.report = r;
     $('cbtResultsTitle').textContent = 'Results: ' + (r.title || (r.year + ' ' + r.paperId));
@@ -1358,21 +1359,95 @@ function loadCbtResults() {
     html += '<p class="muted">Marked against the answers as they stand now, so a corrected answer corrects every mark. ' +
       'A pupil whose time ran out without handing in is marked on what was saved. ' +
       '<b>Left the page</b> counts each time the pupil switched tab or app, or minimised the window, and how long they were away in all.</p>';
+    if (r.canGiveTime) html += cbtGiveTimeHtml(r);
     html += '<div class="tableWrap"><table><thead><tr><th>Pupil</th><th>Class</th><th>State</th><th>Answered</th>' +
-      (r.showMarks ? '<th>Score</th>' : '') + '<th>Time taken</th><th>Left the page</th></tr></thead><tbody>' +
+      (r.showMarks ? '<th>Score</th>' : '') + '<th>Time taken</th><th>Left the page</th>' +
+      (r.canGiveTime ? '<th>Time</th>' : '') + '</tr></thead><tbody>' +
       r.students.map(function (x) {
         const flags = /handed_in_after_time/.test(x.flags || '') ? ' <span class="chip Closed">after time</span>' : '';
         const left = x.timesLeft ? '<span class="pct ' + (x.timesLeft > 2 ? 'weak' : 'mid') + '">' + x.timesLeft +
           (x.timesLeft === 1 ? ' time' : ' times') + '</span><br><span class="muted">' + mmssAway(x.secondsAway) + ' away</span>'
           : (x.state === 'not_started' ? '<span class="muted">–</span>' : 'Never');
         return '<tr><td>' + esc(x.name) + '<br><span class="muted">' + esc(x.studentId) + '</span></td>' +
-          '<td>' + esc(x.className) + '</td><td>' + (CBT_STATE_WORDS[x.state] || x.state) + flags + '</td>' +
+          '<td>' + esc(x.className) + '</td><td>' + (CBT_STATE_WORDS[x.state] || x.state) + flags +
+          (x.endsLabel ? '<br><span class="muted">until ' + esc(x.endsLabel.replace(/^.*, /, '')) + '</span>' : '') +
+          (x.timeGiven && x.timeGiven.length ? '<br><span class="chip">time given</span>' + x.timeGiven.map(function (t) {
+            return '<br><span class="muted">' + esc(t) + '</span>';
+          }).join('') : '') + '</td>' +
           '<td>' + (x.state === 'not_started' ? '–' : x.answered + '/' + x.total) + '</td>' +
           (r.showMarks ? '<td>' + (x.score === null || x.score === undefined ? '–' : x.score + '/' + x.total + ' ' + pct(x.percent)) + '</td>' : '') +
-          '<td>' + (x.state === 'not_started' ? '–' : x.minutesTaken + ' min') + '</td><td>' + left + '</td></tr>';
+          '<td>' + (x.state === 'not_started' ? '–' : x.minutesTaken + ' min') + '</td><td>' + left + '</td>' +
+          (r.canGiveTime ? '<td style="white-space:nowrap">' + cbtTimeButtons(x) + '</td>' : '') + '</tr>';
       }).join('') + '</tbody></table></div>';
     $('cbtResultsBody').innerHTML = html;
   }).catch(function () { msg('cbtResultsMsg', 'error', 'Could not reach the server.'); });
+}
+
+/* ---- giving one pupil time ----
+   For the pupil logged out when the clock ran out, the one whose device died,
+   or the one who came in late to a paper that closed on time. Only the people
+   who schedule papers see these buttons. Every grant is recorded against the
+   pupil, with who gave it, and shows in this table. */
+
+function cbtGiveTimeHtml(r) {
+  const m = state.cbt.giveMinutes || 15;
+  return '<div class="bankNote"><b>A pupil short of time?</b> <b>Give more time</b> or <b>Let them continue</b> keeps ' +
+    'the answers they saved and adds the minutes below: to what they have left if they are still sitting, otherwise from now. ' +
+    '<b>Start again</b> clears their answers and gives the paper\'s full ' + r.minutes + ' minutes from now. ' +
+    '<b>Let them sit it</b> does the same for a pupil who never started. Each works even after the paper has closed, ' +
+    'for that pupil only, and they need the start code to get back in.</div>' +
+    '<div class="row"><div><label for="cbtGiveMinutes">Minutes to give</label>' +
+    '<input id="cbtGiveMinutes" type="number" min="1" max="600" value="' + m + '"></div></div>';
+}
+
+function cbtTimeButtons(x) {
+  const b = function (act, label) {
+    return '<button class="small" type="button" data-time-act="' + act + '" data-id="' + esc(x.studentId) +
+      '" data-name="' + esc(x.name) + '">' + label + '</button> ';
+  };
+  if (x.state === 'not_started') return b('sit', 'Let them sit it');
+  if (x.state === 'handed_in') return b('more', 'Let them continue') + b('again', 'Start again');
+  if (x.state === 'time_up') return b('more', 'Give more time') + b('again', 'Start again');
+  return b('more', 'Give more time');
+}
+
+function giveCbtTime(btn) {
+  const act = btn.getAttribute('data-time-act'), id = btn.getAttribute('data-id'), name = btn.getAttribute('data-name');
+  const r = state.cbt.report;
+  const minutes = Number($('cbtGiveMinutes').value);
+  if (act === 'more' && !(minutes >= 1 && minutes <= 600 && Math.round(minutes) === minutes)) {
+    msg('cbtResultsMsg', 'error', 'Type the minutes to give, a whole number from 1 to 600.');
+    return;
+  }
+  const question = act === 'more'
+    ? 'Give ' + name + ' ' + minutes + ' more minute' + (minutes === 1 ? '' : 's') + '?\n\n' +
+      'The answers they saved stay. If the paper was handed in when their time ran out, it is reopened.'
+    : act === 'again'
+    ? 'Start ' + name + '\'s paper again from the beginning?\n\n' +
+      'Their answers so far are deleted, and they get the full ' + r.minutes + ' minutes from now.'
+    : 'Let ' + name + ' sit the paper now?\n\nThey get the full ' + r.minutes + ' minutes from now.';
+  if (!window.confirm(question)) return;
+  state.cbt.giveMinutes = minutes || state.cbt.giveMinutes;
+  btn.disabled = true;
+  msg('cbtResultsMsg', '', 'Saving...');
+  const body = { paperId: state.cbt.current, studentId: id };
+  if (act === 'more') body.minutes = minutes;
+  else body.fresh = true;
+  call('cbtGiveTime', body).then(function (g) {
+    btn.disabled = false;
+    if (!g || !g.success) { msg('cbtResultsMsg', 'error', (g && g.error) || 'Could not give the time.'); return; }
+    const text = (act === 'more' ? g.name + ' can carry on until ' + g.endsLabel + '.'
+      : act === 'again' ? g.name + ' starts again, with ' + g.minutes + ' minutes until ' + g.endsLabel + '.'
+      : g.name + ' can sit the paper now, with ' + g.minutes + ' minutes until ' + g.endsLabel + '.') +
+      ' They open the exam in the portal and type the start code: ' + g.startCode + '.';
+    /* The table redraws with the new state; the message is set after it so the
+       redraw does not wipe it. */
+    loadCbtResults().then(function () { msg('cbtResultsMsg', 'ok', text); });
+    loadCbtPapers();
+  }).catch(function () {
+    btn.disabled = false;
+    msg('cbtResultsMsg', 'error', 'Could not reach the server. Nothing was changed.');
+  });
 }
 
 /* For entering marks elsewhere (the Results system). Plain CSV, opens in Sheets
@@ -1514,7 +1589,11 @@ function wire() {
   $('cbtSaveSchedule').addEventListener('click', function () { saveCbtSchedule('schedule'); });
   $('cbtSaveTeachers').addEventListener('click', function () { saveCbtSchedule('teachers'); });
   $('cbtWithdraw').addEventListener('click', function () { saveCbtSchedule('withdraw'); });
-  $('cbtResultsRefresh').addEventListener('click', loadCbtResults);
+  $('cbtResultsRefresh').addEventListener('click', function () { loadCbtResults(); });
+  $('cbtResultsBody').addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('[data-time-act]') : null;
+    if (b && !b.disabled) giveCbtTime(b);
+  });
   $('cbtResultsCsv').addEventListener('click', downloadCbtCsv);
 
   $('issueBtn').addEventListener('click', function () { issueCodes(false); });
